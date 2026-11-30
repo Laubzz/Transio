@@ -53,7 +53,7 @@ describe("export Garmin (.FIT)", () => {
     expect(steps.at(-1)).toMatchObject({ intensity: "cooldown" });
   });
 
-  it("met le test à la distance de l'objectif, et n'exporte pas le renfo", () => {
+  it("met le test à la distance de l'objectif, et exporte le renfo en musculation", () => {
     const { w, s } = find("test");
     const steps = workoutSteps(profile, w, s)!;
     expect(steps.find((x) => x.wktStepName === "Test")).toMatchObject({
@@ -61,7 +61,8 @@ describe("export Garmin (.FIT)", () => {
       durationValue: 1_000_000,
     });
     const r = find("renfo");
-    expect(workoutFit(profile, r.w, r.s, "x")).toBeNull();
+    expect(workoutSteps(profile, r.w, r.s)).toBeNull();
+    expect(decode(workoutFit(profile, r.w, r.s, "x")!).workoutMesgs[0].sport).toBe("training");
   });
 
   it("laisse la cible ouverte sans temps de référence", () => {
@@ -69,5 +70,49 @@ describe("export Garmin (.FIT)", () => {
     const steps = workoutSteps(VELO_TO_10K, w, s)!;
     expect(steps.every((x) => x.targetType === "open")).toBe(true);
     decode(workoutFit(VELO_TO_10K, w, s, "Footing")!);
+  });
+});
+
+describe("export Garmin des séances de renfo (.FIT)", () => {
+  const guide = {
+    ...VELO_TO_10K,
+    keepOriginSport: false,
+    strengthPerWeek: 3,
+    strengthSplit: { salle: 2, maison: 1 },
+  };
+  const gplan = generatePlan(guide);
+  const w = gplan.weeks[4];
+  const at = (place: string) =>
+    w.sessions.find((x) => x.kind === "renfo" && x.place === place && !x.light) ??
+    w.sessions.find((x) => x.kind === "renfo" && x.place === place)!;
+
+  it("écrit une séance de salle : musculation, exercices Garmin, reps, repos, séries", () => {
+    const m = decode(workoutFit(guide, w, at("salle"), "Transio S5 Renfo salle")!);
+    expect(m.workoutMesgs[0]).toMatchObject({
+      sport: "training",
+      subSport: "strengthTraining",
+      wktName: "Transio S5 Renfo salle",
+    });
+    const steps = m.workoutStepMesgs;
+    expect(m.workoutMesgs[0].numValidSteps).toBe(steps.length);
+    // Squat : 6 répétitions (« 6 à 8 »), puis 90 s de repos, le tout répété.
+    expect(steps[0]).toMatchObject({
+      durationType: "reps",
+      durationReps: 6,
+      exerciseCategory: "squat",
+      intensity: "active",
+    });
+    expect(steps[1]).toMatchObject({ intensity: "rest", durationType: "time", durationTime: 90 });
+    expect(steps[2]).toMatchObject({ durationType: "repeatUntilStepsCmplt" });
+  });
+
+  it("écrit le jour dédié à la maison, avec les exercices tenus en secondes", () => {
+    const m = decode(workoutFit(guide, w, at("maison"), "Transio S5 Renfo maison")!);
+    const steps = m.workoutStepMesgs;
+    const plank = steps.find((x) => x.exerciseCategory === "plank" && x.exerciseName === 43);
+    expect(plank).toMatchObject({ durationType: "time", durationTime: 45 });
+    const bulgarian = steps.find((x) => x.exerciseCategory === "lunge");
+    expect(bulgarian).toMatchObject({ durationType: "reps", durationReps: 8 });
+    expect(steps.find((x) => x.intensity === "rest")).toMatchObject({ durationTime: 60 });
   });
 });
