@@ -27,7 +27,13 @@ export function FitButton({
         setBusy(true);
         // Chargé à la demande : le SDK FIT est volumineux.
         const { workoutFit } = await import("@/lib/fit");
-        const name = `Transio S${week.index} ${KIND_LABEL[session.kind]}`;
+        const label =
+          session.kind === "renfo" && session.place
+            ? session.place === "salle"
+              ? "Renfo salle"
+              : "Renfo maison"
+            : KIND_LABEL[session.kind];
+        const name = `Transio S${week.index} ${label}`;
         const bytes = workoutFit(profile, week, session, name);
         setBusy(false);
         if (!bytes) return;

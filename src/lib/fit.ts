@@ -46,7 +46,10 @@ function speedRange(
 
 interface Step {
   wktStepName: string;
-  durationType: "time" | "distance" | "open" | "repeatUntilStepsCmplt";
+  notes?: string;
+  exerciseCategory?: WorkoutStepMesg["exerciseCategory"];
+  exerciseName?: number;
+  durationType: "time" | "distance" | "open" | "repeatUntilStepsCmplt" | "reps";
   durationValue?: number;
   targetType: "speed" | "open";
   targetValue?: number;
@@ -129,6 +132,129 @@ export function workoutSteps(profile: RunProfile, week: Week, session: Session):
   return steps;
 }
 
+/**
+ * Exercice Garmin (catégorie et numéro dans le catalogue FIT) pour nos exercices de renfo :
+ * la montre affiche alors l'exercice et compte les répétitions. Sans correspondance, seul le
+ * nom de l'étape s'affiche.
+ */
+const GARMIN_EXERCISE: Record<
+  string,
+  [category: NonNullable<WorkoutStepMesg["exerciseCategory"]>, name?: number]
+> = {
+  // Salle
+  "Squat ou presse à cuisses": ["squat", 6],
+  "Presse à cuisses": ["squat", 0],
+  "Soulevé de terre roumain": ["deadlift", 23],
+  "Hip thrust": ["hipRaise", 1],
+  "Développé couché": ["benchPress", 1],
+  "Tirage vertical ou tractions": ["pullUp", 13],
+  "Rowing à la poulie": ["row", 18],
+  "Leg curl": ["legCurl", 0],
+  "Développé militaire": ["shoulderPress"],
+  "Face pull": ["row"],
+  "Mollets à la machine ou à la presse": ["calfRaise", 19],
+  // Guide du coureur
+  "Fente et rotation": ["warmUp", 48],
+  "Cheville au mur": ["warmUp", 77],
+  "Marche latérale avec élastique": ["bandedExercises", 24],
+  "Fente bulgare": ["lunge", 18],
+  "Soulevé de terre sur une jambe": ["deadlift", 14],
+  "Descente contrôlée sur une jambe": ["squat", 45],
+  "Nordic (ischios)": ["legCurl", 0],
+  "Mollets assis avec disque": ["calfRaise", 7],
+  "Descentes excentriques sur marche": ["calfRaise", 15],
+  "Releveurs du pied avec élastique": ["calfRaise", 8],
+  "Copenhague (adducteurs)": ["plank", 74],
+  "Gainage latéral avec élévation de jambe": ["plank", 80],
+  "Pallof press avec élastique": ["chop", 10],
+  Planche: ["plank", 43],
+  "Sautillements chevilles (pogo)": ["cardio", 6],
+  "Sauts unipodaux (cloche-pied)": ["plyo", 17],
+  "Montées sur pointes": ["calfRaise", 18],
+  "Abduction couché sur le côté": ["hipStability", 21],
+  "Dead bug": ["hipStability", 1],
+  "Pont fessier": ["hipRaise", 11],
+  "Bird dog": ["core"],
+  "Pied court et serviette": ["warmUp"],
+  // Blocs haut / bas
+  "Mollets excentriques sur une marche": ["calfRaise", 15],
+  "Squat au poids du corps": ["squat", 61],
+  "Fentes arrière": ["lunge", 82],
+  "Pont fessier sur une jambe": ["hipRaise", 30],
+  "Gainage planche": ["plank", 43],
+  "Gainage latéral": ["plank", 66],
+  Pompes: ["pushUp"],
+  "Pompes piquées": ["pushUp"],
+  "Dips sur une chaise": ["tricepsExtension"],
+  "Tirage avec élastique ou rowing sous une table": ["row"],
+  Superman: ["hyperextension"],
+  "Mobilité de cheville, genou au mur": ["warmUp", 77],
+  "Ouverture de hanche en fente basse": ["warmUp", 49],
+  "Rotation du buste en fente": ["warmUp", 48],
+  "Chat-vache": ["warmUp"],
+  "Équilibre sur une jambe": ["hipStability"],
+  "Sauts à la corde ou petits bonds": ["cardio", 6],
+};
+
+/** « 8 à 10 par jambe » → 8 répétitions ; « 45 s » ou « 15 s par côté » → 45 ou 15 secondes. */
+export function parseReps(reps: string): { reps: number } | { sec: number } | null {
+  const sec = /^(\d+)\s*s\b/.exec(reps.trim());
+  if (sec) return { sec: Number(sec[1]) };
+  const n = /^(\d+)/.exec(reps.trim());
+  return n ? { reps: Number(n[1]) } : null;
+}
+
+/** Repos entre les séries : 90 s en salle, 60 s au poids du corps. */
+const restSec = (place: string | undefined) => (place === "salle" ? 90 : 60);
+
+/** Étapes FIT d'une séance de renfo : chaque exercice, son repos, répété autant que de séries. */
+export function strengthSteps(profile: RunProfile, week: Week, session: Session): Step[] | null {
+  if (session.kind !== "renfo") return null;
+  const w = buildWorkout(profile, week, session);
+  const rest = restSec(w.place ?? session.place);
+  const steps: Step[] = [];
+  for (const e of w.exercises) {
+    const bare = e.name.split(" · ").pop()!;
+    const amount = parseReps(e.reps);
+    const garmin = GARMIN_EXERCISE[bare];
+    const start = steps.length;
+    steps.push({
+      wktStepName: bare.slice(0, 30),
+      notes: `${bare} : ${e.sets} × ${e.reps}. ${e.cue}`.slice(0, 50),
+      ...(amount && "sec" in amount
+        ? { durationType: "time" as const, durationValue: amount.sec * 1000 }
+        : amount
+          ? { durationType: "reps" as const, durationValue: amount.reps }
+          : { durationType: "open" as const }),
+      targetType: "open",
+      intensity: "active",
+      ...(garmin
+        ? {
+            exerciseCategory: garmin[0],
+            ...(garmin[1] !== undefined ? { exerciseName: garmin[1] } : {}),
+          }
+        : {}),
+    });
+    if (e.sets > 1) {
+      steps.push({
+        wktStepName: "Repos",
+        durationType: "time",
+        durationValue: rest * 1000,
+        targetType: "open",
+        intensity: "rest",
+      });
+      steps.push({
+        wktStepName: `x${e.sets}`,
+        durationType: "repeatUntilStepsCmplt",
+        durationValue: start,
+        targetType: "open",
+        targetValue: e.sets,
+      });
+    }
+  }
+  return steps;
+}
+
 /** Fichier FIT de l'entraînement, prêt à copier sur la montre ou à importer dans Garmin Connect. */
 export function workoutFit(
   profile: RunProfile,
@@ -137,7 +263,10 @@ export function workoutFit(
   name: string,
   now = new Date(),
 ): Uint8Array | null {
-  const steps = workoutSteps(profile, week, session);
+  const strength = session.kind === "renfo";
+  const steps = strength
+    ? strengthSteps(profile, week, session)
+    : workoutSteps(profile, week, session);
   if (!steps?.length) return null;
   const encoder = new Encoder();
   const fileId: FileIdMesg = {
@@ -149,7 +278,7 @@ export function workoutFit(
   };
   encoder.onMesg(Profile.MesgNum.FILE_ID, fileId);
   const workout: WorkoutMesg = {
-    sport: "running",
+    ...(strength ? { sport: "training", subSport: "strengthTraining" } : { sport: "running" }),
     numValidSteps: steps.length,
     wktName: name.slice(0, 40),
   };

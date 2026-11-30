@@ -168,7 +168,7 @@ export function SessionPanel({
         </summary>
         <div className="mt-3">
           <WorkoutDetail profile={state.plan.profile} week={week} session={session} />
-          {session.impact && (
+          {(session.impact || session.kind === "renfo") && (
             <FitButton profile={state.plan.profile} week={week} session={session} date={date} />
           )}
         </div>
